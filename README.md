@@ -90,6 +90,7 @@ curl 'http://127.0.0.1:8000/api.php?mode=pois&municipality_code=271004&from=2020
 |---|---|
 | `pois` | 地物一覧とページングカーソルを返す |
 | `objects` | 指定したOSM IDを最大100件まとめて返す |
+| `locations` | 指定したOSM IDの座標と基礎自治体コードを最大100件まとめて返す |
 | `japan` | 全国の更新数、マッパー、変更セット、カテゴリ、日別集計 |
 | `prefectures` | 都道府県別件数 |
 | `facets` | マッパーと代表カテゴリの検索候補 |
@@ -97,8 +98,13 @@ curl 'http://127.0.0.1:8000/api.php?mode=pois&municipality_code=271004&from=2020
 | `mapper_search` | マッパー名の前方一致検索 |
 | `profile_region_mappers` | 全国または都道府県別のマッパー一覧 |
 | `badge_mappers` | 指定バッジの獲得者一覧 |
+| `recent_badge_mappers` | 直近7日間にバッジを獲得したマッパー一覧 |
 
 地物検索・更新集計（`pois`、`japan`、`prefectures`、`facets`）では、`days`、`from` / `to`、`prefecture`、`prefecture_code`、`editor_uid`、`editor_name`、`category`、`category_value`、`action`を指定できます。
+
+`action=create`（新規）は、作成後の手直しでも、作成日時と最終編集日時が日本時間で同じ暦日なら維持します。翌日以降に編集された地物は `action=modify`（更新）になります。作成日時が不明な既存地物は更新のままです。編集者と最終編集日時には引き続き最新の情報を保存します。この判定は同期で保存する際に適用されるため、既存データの分類は次に同期されるまで変わりません。
+
+分類の回帰テストは、ローカルテストDBの起動後に `OSM_TEST_DB_PORT=13307 php scripts/test-change-action.php` で実行できます（ポートは環境に合わせて変更）。テストは一時テーブルだけを使用します。
 
 - `days`: `1`、`2`、`7`、`14`、`30`、`90`、`183`、`365`。省略時と対象外の値は14日です。
 - `from` / `to`: 両方を `YYYY-MM-DD` 形式で指定します。日本時間の日付として終了日全体を含み、`days`より優先されます。
@@ -106,6 +112,8 @@ curl 'http://127.0.0.1:8000/api.php?mode=pois&municipality_code=271004&from=2020
 - `limit`: `pois`の取得件数。既定1,000件、最大5,000件です。応答の `meta.nextCursor` を次のリクエストの `cursor` に指定し、ほかの検索条件を維持して続きから取得します。`nextCursor`が `null` なら最終ページです。
 
 プロフィール系APIは `profile-sync.php`で作成した集計を参照し、地物検索の期間・カテゴリ条件で再集計しません。`profile`は `editor_uid`、`mapper_search`は `q`、`badge_mappers`は `badge_key`が必須です。`profile_region_mappers`は都道府県を省略すると全国を対象にします。
+
+`recent_badge_mappers` は直近7日間の通常・手動付与から、マッパーごとに最新のバッジを1件ずつ、新しい順に最大12人分返します。各行に `uid`、`name`、`avatarUrl`、`badgeKey`、`badgeName`、`badgeIcon`、`earnedAt` が含まれます。
 
 ```text
 /api.php?mode=pois&days=30&prefecture_code=27&limit=100
@@ -155,6 +163,25 @@ curl 'http://127.0.0.1:8000/api.php?mode=pois&municipality_code=271004&from=2020
 ```text
 /api.php?mode=objects&ids=node/123456,way/987654,relation/12345
 ```
+
+`mode=locations` は同じ `ids` 形式で、座標と自治体コードだけを返す軽量な照会です。OSMのIDは種別ごとに独立しているため、`node/`・`way/`・`relation/` を必ず指定します。最大100件、重複除去、入力順、不正形式の HTTP 400 は `objects` と共通です。期間などの地物検索条件は適用しません。
+
+```text
+/api.php?mode=locations&ids=node/123456,way/987654
+```
+
+応答例（値は説明用）:
+
+```json
+{
+  "meta": {"mode": "locations"},
+  "items": [
+    {"type": "node", "id": 123456, "lat": 34.6937, "lon": 135.5023, "municipalityCode": "271004", "wardCode": "271276"}
+  ]
+}
+```
+
+`lat` / `lon` はDBに保存された代表座標をJSON数値で返します（way / relation の形状全体は返しません）。`municipalityCode` は6桁の全国地方公共団体コードを文字列で返します。政令指定都市では市のコードを返し、行政区のコードは `wardCode` に分けます。判定できないコードは null です。自治体は簡略化した行政界と代表座標から判定するため、境界付近では誤差があります。DB未収録の地物は応答から省略し、全件未収録の場合も HTTP 200 と `items: []` を返します。OSMへの外部問い合わせは行いません。
 
 ## ローカルテスト
 

@@ -7,6 +7,7 @@ if (PHP_SAPI !== 'cli' && !defined('OSM_PROFILE_SYNC_ADMIN')) {
 }
 
 require_once __DIR__ . '/profile-lib.php';
+require_once __DIR__ . '/profile-avatar-lib.php';
 $config = require __DIR__ . '/bootstrap.php';
 $db = $config['db'];
 $pdo = new PDO(
@@ -84,37 +85,11 @@ $avatarRefreshLimit = max(0, min(1000, (int) ($config['profile_avatar_refresh_li
 $avatarUids = array_column(array_slice($avatarCandidates, 0, $avatarRefreshLimit), 'uid');
 
 $avatarUpdates = [];
-$osmApi = rtrim((string) ($config['osm_api'] ?? 'https://api.openstreetmap.org/api/0.6'), '/');
-$osmUserAgent = trim((string) ($config['osm_user_agent'] ?? 'osm-japan-changes/1.0'));
-$avatarHttpContext = stream_context_create([
-    'http' => [
-        'method' => 'GET',
-        'header' => "Accept: application/json\r\nUser-Agent: {$osmUserAgent}\r\n",
-        'timeout' => 15,
-        'ignore_errors' => true,
-    ],
-]);
 foreach (array_chunk($avatarUids, 100) as $uidChunk) {
-    $url = $osmApi . '/users.json?users=' . rawurlencode(implode(',', $uidChunk));
-    $source = @file_get_contents($url, false, $avatarHttpContext);
-    $responseHeaders = $http_response_header ?? [];
-    $statusLine = implode(' ', array_filter(
-        $responseHeaders,
-        static fn(string $header): bool => str_starts_with($header, 'HTTP/')
-    ));
-    $payload = $source === false ? null : json_decode($source, true);
-    if (!is_array($payload) || !preg_match('/\s2\d\d\s/', $statusLine)) {
+    $urlsByUid = fetchProfileAvatarUrls($config, $uidChunk, 15);
+    if ($urlsByUid === null) {
         fwrite(STDERR, "Avatar refresh skipped: OSM user API request failed.\n");
         continue;
-    }
-    $urlsByUid = [];
-    foreach (($payload['users'] ?? []) as $entry) {
-        $user = $entry['user'] ?? [];
-        $uid = trim((string) ($user['id'] ?? ''));
-        $avatarUrl = trim((string) ($user['img']['href'] ?? ''));
-        if ($uid === '' || ($avatarUrl !== '' && filter_var($avatarUrl, FILTER_VALIDATE_URL) === false)) continue;
-        $scheme = strtolower((string) parse_url($avatarUrl, PHP_URL_SCHEME));
-        $urlsByUid[$uid] = in_array($scheme, ['http', 'https'], true) ? $avatarUrl : null;
     }
     foreach ($uidChunk as $uid) {
         $avatarUpdates[$uid] = $urlsByUid[$uid] ?? null;
@@ -221,11 +196,7 @@ try {
     $insertStats = $pdo->prepare(
         'INSERT INTO mapper_profile_stats VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
     );
-    $upsertAvatar = $pdo->prepare(
-        'INSERT INTO mapper_profile_avatars (editor_uid, avatar_url, checked_at)
-         VALUES (?, ?, ?)
-         ON DUPLICATE KEY UPDATE avatar_url=VALUES(avatar_url), checked_at=VALUES(checked_at)'
-    );
+    $upsertAvatar = prepareProfileAvatarUpsert($pdo);
     foreach ($avatarUpdates as $uid => $avatarUrl) {
         $upsertAvatar->execute([$uid, $avatarUrl, $calculatedAt]);
     }

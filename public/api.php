@@ -50,12 +50,12 @@ try {
     );
 
     $mode = strtolower(trim((string) ($_GET['mode'] ?? 'pois')));
-    $allowedModes = ['pois', 'japan', 'prefectures', 'facets', 'profile', 'mapper_search', 'profile_region_mappers', 'badge_mappers', 'objects'];
+    $allowedModes = ['pois', 'japan', 'prefectures', 'facets', 'profile', 'mapper_search', 'profile_region_mappers', 'badge_mappers', 'recent_badge_mappers', 'objects', 'locations'];
     if (!in_array($mode, $allowedModes, true)) {
         throw new InvalidArgumentException('Unsupported mode.');
     }
 
-    if ($mode === 'objects') {
+    if ($mode === 'objects' || $mode === 'locations') {
         $rawIds = $_GET['ids'] ?? null;
         if (!is_string($rawIds) || $rawIds === '') {
             throw new InvalidArgumentException('ids is required.');
@@ -78,18 +78,23 @@ try {
             $values[] = $type;
             $values[] = $id;
         }
-        $statement = $pdo->prepare(
-            'SELECT osm_type AS type, osm_id AS id, name, osm_timestamp AS date,'
+        $select = $mode === 'locations'
+            ? 'SELECT osm_type AS type, osm_id AS id, latitude AS lat, longitude AS lon,'
+                . ' municipality_code AS municipalityCode, ward_code AS wardCode'
+            : 'SELECT osm_type AS type, osm_id AS id, name, osm_timestamp AS date,'
             . ' created_osm_at AS createdAt, change_action AS action,'
             . ' changeset_id AS changeset, latitude AS lat, longitude AS lon,'
             . ' prefecture, municipality_code AS municipalityCode,'
             . ' municipality_name AS municipalityName, ward_code AS wardCode,'
-            . ' ward_name AS wardName, tags'
-            . ' FROM osm_poi WHERE ' . implode(' OR ', $clauses)
-        );
+            . ' ward_name AS wardName, tags';
+        $statement = $pdo->prepare($select . ' FROM osm_poi WHERE ' . implode(' OR ', $clauses));
         $statement->execute($values);
         $byId = [];
         foreach ($statement->fetchAll() as $row) {
+            if ($mode === 'locations') {
+                $row['lat'] = (float) $row['lat'];
+                $row['lon'] = (float) $row['lon'];
+            }
             $byId[$row['type'] . '/' . $row['id']] = $row;
         }
         $items = [];
@@ -98,7 +103,7 @@ try {
                 $items[] = $byId[$key];
             }
         }
-        echo json_encode(['meta' => ['mode' => 'objects'], 'items' => $items], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        echo json_encode(['meta' => ['mode' => $mode], 'items' => $items], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
         exit;
     }
 
@@ -387,11 +392,13 @@ try {
         if ($prefecture === '') {
             $mappers = $fetchAll(
                 $pdo,
-                'SELECT editor_uid AS uid, editor_name AS name,
-                        total_count AS total, create_count AS creates,
-                        modify_count AS `modifies`, last_activity_at AS lastActivityAt
-                  FROM mapper_profile_stats
-                  ORDER BY last_activity_at DESC, total_count DESC, editor_name, editor_uid
+                'SELECT stats.editor_uid AS uid, stats.editor_name AS name,
+                        stats.total_count AS total, stats.create_count AS creates,
+                        stats.modify_count AS `modifies`, stats.last_activity_at AS lastActivityAt,
+                        avatars.avatar_url AS avatarUrl
+                   FROM mapper_profile_stats stats
+                   LEFT JOIN mapper_profile_avatars avatars ON avatars.editor_uid = stats.editor_uid
+                  ORDER BY stats.last_activity_at DESC, stats.total_count DESC, stats.editor_name, stats.editor_uid
                   LIMIT 100',
                 []
             );
@@ -400,9 +407,11 @@ try {
                 $pdo,
                 'SELECT area.editor_uid AS uid, stats.editor_name AS name,
                         area.total_count AS total, area.create_count AS creates,
-                        area.modify_count AS `modifies`, stats.last_activity_at AS lastActivityAt
+                        area.modify_count AS `modifies`, stats.last_activity_at AS lastActivityAt,
+                        avatars.avatar_url AS avatarUrl
                    FROM mapper_profile_prefectures area
                    JOIN mapper_profile_stats stats ON stats.editor_uid = area.editor_uid
+                   LEFT JOIN mapper_profile_avatars avatars ON avatars.editor_uid = area.editor_uid
                   WHERE area.prefecture = :prefecture
                   ORDER BY stats.last_activity_at DESC, area.total_count DESC,
                            stats.editor_name, area.editor_uid
@@ -415,6 +424,49 @@ try {
                 'meta' => ['mode' => 'profile_region_mappers', 'prefecture' => $prefecture],
                 'mappers' => $castCounts($mappers, ['total', 'creates', 'modifies']),
             ],
+            JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR
+        );
+        exit;
+    }
+
+    if ($mode === 'recent_badge_mappers') {
+        $stage = 'recent badge mappers';
+        require_once __DIR__ . '/profile-lib.php';
+        $definitions = profileBadgeDefinitions();
+        $keys = array_keys($definitions);
+        $placeholders = implode(', ', array_fill(0, count($keys), '?'));
+        $mappers = $fetchAll(
+            $pdo,
+            "WITH recent_awards AS (
+                SELECT editor_uid, badge_key, earned_at,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY editor_uid ORDER BY earned_at DESC, badge_key
+                       ) AS award_rank
+                  FROM mapper_badges
+                 WHERE revoked_at IS NULL
+                   AND acquisition_source IN ('live', 'manual')
+                   AND earned_at BETWEEN UTC_TIMESTAMP() - INTERVAL 7 DAY AND UTC_TIMESTAMP()
+                   AND badge_key IN ($placeholders)
+            )
+            SELECT awards.editor_uid AS uid, stats.editor_name AS name,
+                   avatars.avatar_url AS avatarUrl, awards.badge_key AS badgeKey,
+                   awards.earned_at AS earnedAt
+              FROM recent_awards awards
+              JOIN mapper_profile_stats stats ON stats.editor_uid = awards.editor_uid
+              LEFT JOIN mapper_profile_avatars avatars ON avatars.editor_uid = awards.editor_uid
+             WHERE awards.award_rank = 1
+             ORDER BY awards.earned_at DESC, awards.editor_uid
+             LIMIT 12",
+            $keys
+        );
+        foreach ($mappers as &$mapper) {
+            $definition = $definitions[$mapper['badgeKey']];
+            $mapper['badgeName'] = $definition['name'];
+            $mapper['badgeIcon'] = $definition['icon'];
+        }
+        unset($mapper);
+        echo json_encode(
+            ['meta' => ['mode' => 'recent_badge_mappers'], 'mappers' => $mappers],
             JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR
         );
         exit;
@@ -458,7 +510,7 @@ try {
         require_once __DIR__ . '/profile-lib.php';
 
         $profileStatement = $pdo->prepare(
-            'SELECT stats.*, avatars.avatar_url
+            'SELECT stats.*, avatars.avatar_url, avatars.checked_at AS avatar_checked_at
                FROM mapper_profile_stats stats
                LEFT JOIN mapper_profile_avatars avatars ON avatars.editor_uid = stats.editor_uid
               WHERE stats.editor_uid = :editor_uid'
@@ -472,6 +524,16 @@ try {
             );
             exit;
         }
+
+        require_once __DIR__ . '/profile-avatar-lib.php';
+        try {
+            $profile['avatar_url'] = refreshProfileAvatarOnView(
+                $pdo, $config, $editorUidText, $profile['avatar_url'], $profile['avatar_checked_at']
+            );
+        } catch (PDOException $error) {
+            error_log('Profile avatar refresh failed: ' . $error->getMessage());
+        }
+        unset($profile['avatar_checked_at']);
 
         $numericProfileFields = [
             'total_count', 'create_count', 'modify_count', 'changeset_count',

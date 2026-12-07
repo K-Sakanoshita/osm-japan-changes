@@ -240,7 +240,7 @@ PREPARE profile_name_index_statement FROM @profile_name_index_sql;
 EXECUTE profile_name_index_statement;
 DEALLOCATE PREPARE profile_name_index_statement;
 
--- Public OSM profile image URLs are refreshed by profile-sync.php. Keeping
+-- Public OSM profile image URLs are refreshed on profile views and by profile-sync.php. Keeping
 -- this cache separate prevents the regular profile-stat rebuild from causing
 -- another OSM API request for every mapper.
 CREATE TABLE IF NOT EXISTS mapper_profile_avatars (
