@@ -155,6 +155,8 @@ function profileBadgeDefinitions(): array
         'parks' => ['name' => '公園マッパー', 'label' => '公園・遊び場', 'icon' => '🌳', 'patterns' => ['leisure=park', 'leisure=playground', 'leisure=garden', 'leisure=nature_reserve']],
         'sports' => ['name' => 'スポーツマッパー', 'label' => 'スポーツ施設', 'icon' => '⚽', 'patterns' => ['leisure=pitch', 'leisure=sports_centre', 'leisure=stadium', 'leisure=swimming_pool']],
         'daily_services' => ['name' => '暮らしの窓口マッパー', 'label' => '生活サービス', 'icon' => '🏤', 'patterns' => ['amenity=post_office', 'amenity=post_box', 'amenity=bank', 'amenity=atm', 'amenity=townhall']],
+        'postbox' => ['name' => '赤いポストの番人', 'label' => '郵便ポスト', 'icon' => '📮', 'patterns' => ['amenity=post_box']],
+        'vending' => ['name' => '自販機ソムリエ', 'label' => '自販機', 'icon' => '🥤', 'patterns' => ['amenity=vending_machine']],
         'crossings' => ['name' => '横断歩道マッパー', 'label' => '横断歩道', 'icon' => '🚸', 'patterns' => ['highway=crossing']],
         'historic' => ['name' => '歴史マッパー', 'label' => '歴史的地物', 'icon' => '🏛️', 'patterns' => ['historic=*']],
         'lodging' => ['name' => '宿泊マッパー', 'label' => '宿泊施設', 'icon' => '🛏️', 'patterns' => ['tourism=hotel', 'tourism=hostel', 'tourism=guest_house', 'tourism=camp_site']],
