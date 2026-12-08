@@ -59,40 +59,39 @@ $baseRows = $fetchAll($pdo,
     ['period_start' => $periodStart, 'period_end' => $periodEnd]
 );
 
-$avatarCacheRows = $fetchAll($pdo, 'SELECT editor_uid, checked_at FROM mapper_profile_avatars');
-$avatarCheckedAt = [];
-foreach ($avatarCacheRows as $row) {
-    $avatarCheckedAt[(string) $row['editor_uid']] = (string) $row['checked_at'];
-}
-$avatarRefreshBefore = $nowUtc->modify('-30 days')->format('Y-m-d H:i:s');
-$avatarCandidates = [];
+$profileCacheRows = $fetchAll(
+    $pdo,
+    'SELECT editor_uid, osm_display_name, name_checked_at, checked_at FROM mapper_profile_avatars'
+);
+$profileCache = array_column($profileCacheRows, null, 'editor_uid');
+$profileRefreshBefore = $nowUtc->modify('-30 days')->format('Y-m-d H:i:s');
+$profileCandidates = [];
 foreach ($baseRows as $row) {
     $uid = (string) $row['editor_uid'];
     // Reserved high UIDs belong to the local synthetic data set.
     if ((int) $uid >= 6000000000000000) continue;
-    if (!isset($avatarCheckedAt[$uid]) || $avatarCheckedAt[$uid] < $avatarRefreshBefore) {
-        $avatarCandidates[] = [
-            'uid' => $uid,
-            'checkedAt' => $avatarCheckedAt[$uid] ?? '',
-        ];
+    $cached = $profileCache[$uid] ?? [];
+    $checkedAt = min($cached['name_checked_at'] ?? '', $cached['checked_at'] ?? '');
+    if ($checkedAt < $profileRefreshBefore) {
+        $profileCandidates[] = ['uid' => $uid, 'checkedAt' => $checkedAt];
     }
 }
-usort($avatarCandidates, static function (array $left, array $right): int {
+usort($profileCandidates, static function (array $left, array $right): int {
     $checkedOrder = strcmp($left['checkedAt'], $right['checkedAt']);
     return $checkedOrder !== 0 ? $checkedOrder : strnatcmp($left['uid'], $right['uid']);
 });
-$avatarRefreshLimit = max(0, min(1000, (int) ($config['profile_avatar_refresh_limit'] ?? 200)));
-$avatarUids = array_column(array_slice($avatarCandidates, 0, $avatarRefreshLimit), 'uid');
+$profileRefreshLimit = max(0, min(1000, (int) ($config['profile_avatar_refresh_limit'] ?? 200)));
+$profileUids = array_column(array_slice($profileCandidates, 0, $profileRefreshLimit), 'uid');
 
-$avatarUpdates = [];
-foreach (array_chunk($avatarUids, 100) as $uidChunk) {
-    $urlsByUid = fetchProfileAvatarUrls($config, $uidChunk, 15);
-    if ($urlsByUid === null) {
-        fwrite(STDERR, "Avatar refresh skipped: OSM user API request failed.\n");
+$profileUpdates = [];
+foreach (array_chunk($profileUids, 100) as $uidChunk) {
+    $profiles = fetchOsmPublicProfiles($config, $uidChunk, 15);
+    if ($profiles === null) {
+        fwrite(STDERR, "Public profile refresh skipped: OSM user API request failed.\n");
         continue;
     }
     foreach ($uidChunk as $uid) {
-        $avatarUpdates[$uid] = $urlsByUid[$uid] ?? null;
+        if (isset($profiles[$uid])) $profileUpdates[$uid] = $profiles[$uid];
     }
 }
 
@@ -197,8 +196,19 @@ try {
         'INSERT INTO mapper_profile_stats VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
     );
     $upsertAvatar = prepareProfileAvatarUpsert($pdo);
-    foreach ($avatarUpdates as $uid => $avatarUrl) {
-        $upsertAvatar->execute([$uid, $avatarUrl, $calculatedAt]);
+    $updateName = $pdo->prepare(
+        'INSERT INTO mapper_profile_avatars (editor_uid, checked_at, osm_display_name, name_checked_at)
+         VALUES (?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE osm_display_name = VALUES(osm_display_name),
+                                 name_checked_at = VALUES(name_checked_at)'
+    );
+    foreach ($profileUpdates as $uid => $profile) {
+        if (array_key_exists('avatar_url', $profile)) {
+            $upsertAvatar->execute([$uid, $profile['avatar_url'], $calculatedAt]);
+        }
+        if (isset($profile['display_name'])) {
+            $updateName->execute([$uid, '1970-01-01 00:00:00', $profile['display_name'], $calculatedAt]);
+        }
     }
     $badgeSelect = $pdo->prepare(
         'SELECT progress_value, badge_version, revoked_at
@@ -224,13 +234,14 @@ try {
 
     foreach ($baseRows as $stats) {
         $uid = (string) $stats['editor_uid'];
+        $name = $profileUpdates[$uid]['display_name'] ?? $profileCache[$uid]['osm_display_name'] ?? $stats['editor_name'];
         $stats = array_map(static fn($value) => is_numeric($value) ? (int) $value : $value, $stats);
         $stats['prefectures'] = $prefecturesByUid[$uid] ?? [];
         $stats['prefecture_values'] = $prefectureValuesByUid[$uid] ?? [];
         $stats['prefecture_active_day_values'] = $prefectureActiveDayValuesByUid[$uid] ?? [];
         $stats['category_values'] = $categoryValuesByUid[$uid] ?? [];
         $insertStats->execute([
-            $uid, $stats['editor_name'], $periodStart, $periodEnd,
+            $uid, $name, $periodStart, $periodEnd,
             $stats['total_count'], $stats['create_count'], $stats['modify_count'],
             $stats['changeset_count'], $stats['active_day_count'], 0, 0,
             $stats['prefecture_count'], $stats['category_count'],
@@ -277,7 +288,7 @@ try {
 }
 
 printf(
-    "Profile aggregation completed: %d mappers, %d months, %d categories, %d prefectures, %d avatar checks.\n",
-    count($baseRows), count($monthRows), count($categories), count($prefectures), count($avatarUids)
+    "Profile aggregation completed: %d mappers, %d months, %d categories, %d prefectures, %d public profile checks.\n",
+    count($baseRows), count($monthRows), count($categories), count($prefectures), count($profileUids)
 );
 $pdo->query("SELECT RELEASE_LOCK('osm_profile_sync')");

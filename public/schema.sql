@@ -240,16 +240,31 @@ PREPARE profile_name_index_statement FROM @profile_name_index_sql;
 EXECUTE profile_name_index_statement;
 DEALLOCATE PREPARE profile_name_index_statement;
 
--- Public OSM profile image URLs are refreshed on profile views and by profile-sync.php. Keeping
--- this cache separate prevents the regular profile-stat rebuild from causing
--- another OSM API request for every mapper.
+-- Public OSM names and image URLs survive the rolling profile-stat rebuild.
+-- The timestamps are separate because profile views only refresh the image.
 CREATE TABLE IF NOT EXISTS mapper_profile_avatars (
   editor_uid BIGINT UNSIGNED NOT NULL,
   avatar_url VARCHAR(2048) NULL,
   checked_at DATETIME NOT NULL,
+  osm_display_name VARCHAR(255) NULL,
+  name_checked_at DATETIME NULL,
   PRIMARY KEY (editor_uid),
   KEY checked_at (checked_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+SET @profile_osm_name_exists = (
+  SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mapper_profile_avatars'
+    AND COLUMN_NAME = 'osm_display_name'
+);
+SET @profile_osm_name_sql = IF(
+  @profile_osm_name_exists = 0,
+  'ALTER TABLE mapper_profile_avatars ADD COLUMN osm_display_name VARCHAR(255) NULL, ADD COLUMN name_checked_at DATETIME NULL',
+  'SELECT 1'
+);
+PREPARE profile_osm_name_statement FROM @profile_osm_name_sql;
+EXECUTE profile_osm_name_statement;
+DEALLOCATE PREPARE profile_osm_name_statement;
 
 -- week_start is a Monday in Japan time. Keep 53-54 rows per mapper so the
 -- batch can recalculate the boundary while the API exposes at most 52 weeks.

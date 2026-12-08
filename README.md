@@ -111,6 +111,8 @@ curl 'http://127.0.0.1:8000/api.php?mode=pois&municipality_code=271004&from=2020
 - `prefecture_code`: `01`〜`47`の2桁コード（大阪府は `27`）。従来の `prefecture=大阪府` も利用できます。両方を指定する場合は同じ都道府県である必要があります。
 - `limit`: `pois`の取得件数。既定1,000件、最大5,000件です。応答の `meta.nextCursor` を次のリクエストの `cursor` に指定し、ほかの検索条件を維持して続きから取得します。`nextCursor`が `null` なら最終ページです。
 
+プロフィールの定期集計では、OSMの表示名とプロフィール画像URLをUIDでまとめて取得します。通常は各項目の確認から30日経ったマッパーを優先し、1回の取得上限は `profile_avatar_refresh_limit`（既定200人）です。定期集計で取得した表示名は、次回以降の集計や名前検索にも引き継ぎます。既存のDBでは、更新した `public/schema.sql` を定期集計の更新前に適用してください。
+
 プロフィール系APIは `profile-sync.php`で作成した集計を参照し、地物検索の期間・カテゴリ条件で再集計しません。`profile`は `editor_uid`、`mapper_search`は `q`、`badge_mappers`は `badge_key`が必須です。`profile_region_mappers`は都道府県を省略すると全国を対象にします。
 
 `recent_badge_mappers` は直近7日間の通常・手動付与から、マッパーごとに最新のバッジを1件ずつ、新しい順に最大12人分返します。各行に `uid`、`name`、`avatarUrl`、`badgeKey`、`badgeName`、`badgeIcon`、`earnedAt` が含まれます。

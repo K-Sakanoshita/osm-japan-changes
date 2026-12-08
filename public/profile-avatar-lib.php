@@ -1,8 +1,8 @@
 <?php
 declare(strict_types=1);
 
-/** Returns a map of returned OSM user IDs to image URLs, or null if the request failed. */
-function fetchProfileAvatarUrls(array $config, array $uids, int $timeout): ?array
+/** Returns valid public OSM profiles keyed by user ID, or null if the request failed. */
+function fetchOsmPublicProfiles(array $config, array $uids, int $timeout): ?array
 {
     $osmApi = rtrim((string) ($config['osm_api'] ?? 'https://api.openstreetmap.org/api/0.6'), '/');
     $userAgent = trim((string) ($config['osm_user_agent'] ?? 'osm-japan-changes/1.0'));
@@ -19,24 +19,30 @@ function fetchProfileAvatarUrls(array $config, array $uids, int $timeout): ?arra
         return null;
     }
 
-    $urls = [];
+    $profiles = [];
     foreach ($payload['users'] as $entry) {
         $user = $entry['user'] ?? [];
         $uid = (string) ($user['id'] ?? '');
         if ($uid === '') {
             continue;
         }
+        $name = $user['display_name'] ?? null;
         $avatarUrl = trim((string) ($user['img']['href'] ?? ''));
+        $profile = [];
+        if (is_string($name) && trim($name) !== '' && mb_strlen($name, 'UTF-8') <= 255) {
+            $profile['display_name'] = $name;
+        }
         if ($avatarUrl === '') {
-            $urls[$uid] = null;
+            $profile['avatar_url'] = null;
         } elseif (strlen($avatarUrl) <= 2048
             && filter_var($avatarUrl, FILTER_VALIDATE_URL) !== false
             && in_array(strtolower((string) parse_url($avatarUrl, PHP_URL_SCHEME)), ['http', 'https'], true)
         ) {
-            $urls[$uid] = $avatarUrl;
+            $profile['avatar_url'] = $avatarUrl;
         }
+        $profiles[$uid] = $profile;
     }
-    return $urls;
+    return $profiles;
 }
 
 function prepareProfileAvatarUpsert(PDO $pdo): PDOStatement
@@ -79,12 +85,13 @@ function refreshProfileAvatarOnView(
         }
 
         $requestedAt = gmdate('Y-m-d H:i:s');
-        $urls = fetchProfileAvatarUrls($config, [$uid], 2);
-        if ($urls === null || !array_key_exists($uid, $urls)) {
+        $profiles = fetchOsmPublicProfiles($config, [$uid], 2);
+        $profile = $profiles[$uid] ?? [];
+        if (!array_key_exists('avatar_url', $profile)) {
             return $cachedUrl;
         }
 
-        prepareProfileAvatarUpsert($pdo)->execute([$uid, $urls[$uid], $requestedAt]);
+        prepareProfileAvatarUpsert($pdo)->execute([$uid, $profile['avatar_url'], $requestedAt]);
         $cache->execute([$uid]);
         return $cache->fetch()['avatar_url'] ?? null;
     } finally {
